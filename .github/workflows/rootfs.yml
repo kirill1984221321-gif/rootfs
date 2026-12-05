@@ -13,6 +13,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y debootstrap qemu-user-static binfmt-support xz-utils
 
+      - name: Register armhf binfmt
+        run: |
+          sudo systemctl restart systemd-binfmt 2>/dev/null || true
+          sudo update-binfmts --enable qemu-arm 2>/dev/null || true
+          ls /proc/sys/fs/binfmt_misc/ | grep -i arm || true
+
       - name: Write in-chroot setup script
         run: |
           cat > setup-rootfs.sh <<'SCRIPT'
@@ -67,23 +73,23 @@ jobs:
         run: |
           set -e
           mkdir rootfs
-          
-          # Копируем qemu-arm-static в rootfs, иначе chroot не сможет исполнять armhf бинарники
-          sudo cp /usr/bin/qemu-arm-static /usr/bin/
-          
-          # Используем qemu-debootstrap, который автоматически обрабатывает foreign архитектуры
+
+          # qemu-debootstrap сам копирует qemu-arm-static в rootfs
+          # и сам удаляет его в конце. Ручной cp НЕ нужен.
           sudo qemu-debootstrap --arch=armhf bullseye rootfs http://deb.debian.org/debian
 
-          # Настройка внутри chroot (qemu-arm-static уже в rootfs)
+          # Настройка внутри chroot (qemu-arm-static уже в rootfs на этот момент)
           sudo cp setup-rootfs.sh rootfs/setup-rootfs.sh
           sudo chroot rootfs /setup-rootfs.sh
           sudo rm -f rootfs/setup-rootfs.sh
 
-          # Удаляем qemu из готового rootfs — он не должен попасть на SD-карту
+          # Гарантированно вычищаем qemu, если вдруг остался
           sudo rm -f rootfs/usr/bin/qemu-arm-static
 
+          # Место под ваши ядро и модули (из Debian 11 armhf)
           sudo mkdir -p rootfs/boot rootfs/lib/modules
 
+          # Упаковка
           sudo tar -cJf debian11-armhf-rootfs.tar.xz -C rootfs .
           ls -lh debian11-armhf-rootfs.tar.xz
 
