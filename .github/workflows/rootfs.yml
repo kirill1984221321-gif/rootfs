@@ -1,0 +1,89 @@
+name: Build Debian 11 armhf Rootfs for OMAP3 EVM
+on: [workflow_dispatch]
+jobs:
+  build-rootfs:
+    # Нативный arm64-раннер: armhf бинарники исполняются через CONFIG_COMPAT.
+    # QEMU не требуется.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Install debootstrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y debootstrap xz-utils
+
+      - name: Build Debian 11 Bullseye armhf rootfs
+        run: |
+          set -e
+          mkdir rootfs
+          # Обычный (НЕ --foreign) дебаутстрап: сразу второй этап, без QEMU.
+          sudo debootstrap --arch=armhf bullseye rootfs http://deb.debian.org/debian
+
+          sudo chroot rootfs /bin/bash -c "
+            set -e
+            export DEBIAN_FRONTEND=noninteractive
+
+            echo 'omap3-evm' > /etc/hostname
+            echo 'root:root' | chpasswd
+
+            # Отключаем генерацию initrd (в chroot без root= она бессмысленна и падает)
+            mkdir -p /etc/initramfs-tools
+            printf 'update_initramfs=no\n' > /etc/initramfs-tools/update-initramfs.conf
+
+            apt-get update
+
+            # Базовые пакеты. SSH-сервер НЕ ставим. Ядро НЕ ставим — берём отдельно.
+            apt-get install -y --no-install-recommends \
+                systemd-sysv udev kmod net-tools iproute2 ifupdown \
+                nano sudo ca-certificates
+
+            # ---- Отключаем лишние службы и таймеры ----
+            for svc in apt-daily.timer apt-daily-upgrade.timer man-db.timer \
+                       fstrim.timer e2scrub_all.timer ssh.service sshd.service; do
+                systemctl disable \$svc 2>/dev/null || true
+                systemctl mask    \$svc 2>/dev/null || true
+                rm -f /etc/systemd/system/timers.target.wants/\$svc \
+                      /etc/systemd/system/multi-user.target.wants/\$svc
+            done
+
+            # ---- Сеть ----
+            cat > /etc/network/interfaces <<'EOF'
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+EOF
+
+            # ---- Последовательная консоль OMAP3 EVM (ttyS0) ----
+            echo 'ttyS0' >> /etc/securetty
+            echo 'tty1'  >> /etc/securetty
+
+            mkdir -p /etc/systemd/system/serial-getty@ttyS0.service.d
+            cat > /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf <<'EOF'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --keep-baud 115200,38400,9600 ttyS0 \$TERM
+EOF
+
+            # ---- fstab ----
+            cat > /etc/fstab <<'EOF'
+/dev/root / ext4 defaults,noatime 0 1
+proc /proc proc defaults 0 0
+sysfs /sys sysfs defaults 0 0
+tmpfs /tmp tmpfs defaults,size=32M 0 0
+EOF
+
+            apt-get clean
+          "
+
+          # Место под ваши ядро и модули (из Debian 11 armhf, как вы и планировали)
+          sudo mkdir -p rootfs/lib/modules rootfs/boot
+
+          sudo tar -cJf debian11-armhf-rootfs.tar.xz -C rootfs .
+          ls -lh debian11-armhf-rootfs.tar.xz
+
+      - name: Upload Rootfs Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: debian11-armhf-rootfs
+          path: debian11-armhf-rootfs.tar.xz
