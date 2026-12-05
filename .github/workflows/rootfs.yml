@@ -5,7 +5,7 @@ on:
 
 jobs:
   build-rootfs:
-    # Используем стандартный x64-раннер, так как ARM32-раннеров нет.
+    # Стандартный x64-раннер: ARM32-раннеров в GitHub Actions нет.
     runs-on: ubuntu-latest
 
     steps:
@@ -14,23 +14,25 @@ jobs:
         with:
           platforms: arm
 
-      - name: Verify binfmt registration for armhf
+      - name: Verify armhf binfmt handler
         run: |
-          # Проверяем, что обработчик qemu-arm появился в binfmt_misc
           if [ ! -f /proc/sys/fs/binfmt_misc/qemu-arm ]; then
-            echo "ОШИБКА: qemu-arm не зарегистрирован в binfmt_misc"
+            echo "ОШИБКА: обработчик qemu-arm не зарегистрирован"
             ls -la /proc/sys/fs/binfmt_misc/ || true
             exit 1
           fi
           echo "OK: qemu-arm зарегистрирован"
           cat /proc/sys/fs/binfmt_misc/qemu-arm
 
-      - name: Install debootstrap and qemu-user-static
+      - name: Install mmdebstrap and qemu-user-binfmt
         run: |
           sudo apt-get update
-          sudo apt-get install -y debootstrap qemu-user-static binfmt-support xz-utils
-          # На всякий случай перерегистрируем binfmt после установки пакетов
-          sudo dpkg-reconfigure qemu-user-static 2>/dev/null || true
+          # qemu-user-static больше не ставим — в 24.04 его нет.
+          # Вместо него: qemu-user-binfmt (регистрирует статический эмулятор с флагом F)
+          # и binfmt-support (для совместимости).
+          sudo apt-get install -y mmdebstrap qemu-user-binfmt binfmt-support xz-utils
+          # На всякий случай перезапускаем systemd-binfmt после установки пакетов
+          sudo systemctl restart systemd-binfmt 2>/dev/null || true
 
       - name: Write in-chroot setup script
         run: |
@@ -82,21 +84,29 @@ jobs:
           SCRIPT
           chmod +x setup-rootfs.sh
 
-      - name: Build rootfs with qemu-debootstrap
+      - name: Build rootfs with mmdebstrap
         run: |
           set -e
           mkdir rootfs
 
-          # qemu-debootstrap сам копирует qemu-arm-static в rootfs
-          # и удаляет его в конце. Ручной cp НЕ нужен.
-          sudo qemu-debootstrap --arch=armhf --verbose bullseye rootfs http://deb.debian.org/debian
+          # mmdebstrap сам использует зарегистрированный binfmt qemu-arm.
+          # Флаг --architectures=armhf указывает целевую архитектуру.
+          sudo mmdebstrap \
+            --architectures=armhf \
+            --variant=minbase \
+            --components=main \
+            --include=systemd-sysv,udev,kmod,net-tools,iproute2,ifupdown,nano,sudo,ca-certificates \
+            bullseye \
+            rootfs \
+            http://deb.debian.org/debian
 
-          # Настройка внутри chroot (qemu-arm-static уже в rootfs)
+          # Настройка внутри chroot (binfmt уже активен, QEMU копировать не нужно)
           sudo cp setup-rootfs.sh rootfs/setup-rootfs.sh
           sudo chroot rootfs /setup-rootfs.sh
           sudo rm -f rootfs/setup-rootfs.sh
 
-          # Гарантированно вычищаем qemu из готового rootfs
+          # Убеждаемся, что QEMU не попал в итоговый rootfs (mmdebstrap его не копирует,
+          # но на всякий случай проверяем)
           sudo rm -f rootfs/usr/bin/qemu-arm-static
 
           sudo mkdir -p rootfs/boot rootfs/lib/modules
