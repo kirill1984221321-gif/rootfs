@@ -5,19 +5,32 @@ on:
 
 jobs:
   build-rootfs:
-    runs-on: ubuntu-24.04-arm
+    # Используем стандартный x64-раннер, так как ARM32-раннеров нет.
+    runs-on: ubuntu-latest
 
     steps:
-      - name: Install debootstrap, qemu, binfmt
+      - name: Register QEMU for armhf
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm
+
+      - name: Verify binfmt registration for armhf
+        run: |
+          # Проверяем, что обработчик qemu-arm появился в binfmt_misc
+          if [ ! -f /proc/sys/fs/binfmt_misc/qemu-arm ]; then
+            echo "ОШИБКА: qemu-arm не зарегистрирован в binfmt_misc"
+            ls -la /proc/sys/fs/binfmt_misc/ || true
+            exit 1
+          fi
+          echo "OK: qemu-arm зарегистрирован"
+          cat /proc/sys/fs/binfmt_misc/qemu-arm
+
+      - name: Install debootstrap and qemu-user-static
         run: |
           sudo apt-get update
           sudo apt-get install -y debootstrap qemu-user-static binfmt-support xz-utils
-
-      - name: Register armhf binfmt
-        run: |
-          sudo systemctl restart systemd-binfmt 2>/dev/null || true
-          sudo update-binfmts --enable qemu-arm 2>/dev/null || true
-          ls /proc/sys/fs/binfmt_misc/ | grep -i arm || true
+          # На всякий случай перерегистрируем binfmt после установки пакетов
+          sudo dpkg-reconfigure qemu-user-static 2>/dev/null || true
 
       - name: Write in-chroot setup script
         run: |
@@ -69,27 +82,25 @@ jobs:
           SCRIPT
           chmod +x setup-rootfs.sh
 
-      - name: Build Debian 11 Bullseye armhf rootfs with qemu-debootstrap
+      - name: Build rootfs with qemu-debootstrap
         run: |
           set -e
           mkdir rootfs
 
           # qemu-debootstrap сам копирует qemu-arm-static в rootfs
-          # и сам удаляет его в конце. Ручной cp НЕ нужен.
-          sudo qemu-debootstrap --arch=armhf bullseye rootfs http://deb.debian.org/debian
+          # и удаляет его в конце. Ручной cp НЕ нужен.
+          sudo qemu-debootstrap --arch=armhf --verbose bullseye rootfs http://deb.debian.org/debian
 
-          # Настройка внутри chroot (qemu-arm-static уже в rootfs на этот момент)
+          # Настройка внутри chroot (qemu-arm-static уже в rootfs)
           sudo cp setup-rootfs.sh rootfs/setup-rootfs.sh
           sudo chroot rootfs /setup-rootfs.sh
           sudo rm -f rootfs/setup-rootfs.sh
 
-          # Гарантированно вычищаем qemu, если вдруг остался
+          # Гарантированно вычищаем qemu из готового rootfs
           sudo rm -f rootfs/usr/bin/qemu-arm-static
 
-          # Место под ваши ядро и модули (из Debian 11 armhf)
           sudo mkdir -p rootfs/boot rootfs/lib/modules
 
-          # Упаковка
           sudo tar -cJf debian11-armhf-rootfs.tar.xz -C rootfs .
           ls -lh debian11-armhf-rootfs.tar.xz
 
