@@ -5,14 +5,13 @@ on:
 
 jobs:
   build-rootfs:
-    # Нативный ARM-раннер: armhf-бинари исполняются нативно, QEMU не нужен.
     runs-on: ubuntu-24.04-arm
 
     steps:
-      - name: Install debootstrap
+      - name: Install debootstrap, qemu, binfmt
         run: |
           sudo apt-get update
-          sudo apt-get install -y debootstrap xz-utils
+          sudo apt-get install -y debootstrap qemu-user-static binfmt-support xz-utils
 
       - name: Write in-chroot setup script
         run: |
@@ -21,23 +20,17 @@ jobs:
           set -e
           export DEBIAN_FRONTEND=noninteractive
 
-          # --- Имя хоста и пароль root ---
           echo 'omap3-evm' > /etc/hostname
           echo 'root:root' | chpasswd
 
-          # --- Отключаем генерацию initrd (в chroot без root= она падает) ---
           mkdir -p /etc/initramfs-tools
           printf 'update_initramfs=no\n' > /etc/initramfs-tools/update-initramfs.conf
 
           apt-get update
-
-          # Базовые пакеты. SSH-сервер и ядро НЕ ставим:
-          # SSH не нужен, ядро берёте из Debian 11 armhf отдельно.
           apt-get install -y --no-install-recommends \
               systemd-sysv udev kmod net-tools iproute2 ifupdown \
               nano sudo ca-certificates
 
-          # --- Отключаем лишние службы и таймеры ---
           for svc in \
               apt-daily.timer apt-daily-upgrade.timer \
               man-db.timer fstrim.timer e2scrub_all.timer \
@@ -48,7 +41,6 @@ jobs:
                     "/etc/systemd/system/multi-user.target.wants/$svc"
           done
 
-          # --- Сеть ---
           cat > /etc/network/interfaces <<'EOF'
           auto lo
           iface lo inet loopback
@@ -57,15 +49,9 @@ jobs:
           iface eth0 inet dhcp
           EOF
 
-          # --- Консоли: только стандартный login, без автологина ---
-          # tty1  — framebuffer console на встроенном LCD (поднимается systemd
-          #         автоматически по console=tty0/tty1 из bootargs).
-          # ttyS0 — UART, тоже поднимется автоматически, если ядро получит
-          #         console=ttyS0. Вручную ничего не включаем.
           echo 'tty1'  >> /etc/securetty
           echo 'ttyS0' >> /etc/securetty
 
-          # --- fstab ---
           cat > /etc/fstab <<'EOF'
           /dev/root / ext4 defaults,noatime 0 1
           proc  /proc proc defaults 0 0
@@ -77,24 +63,27 @@ jobs:
           SCRIPT
           chmod +x setup-rootfs.sh
 
-      - name: Build Debian 11 Bullseye armhf rootfs
+      - name: Build Debian 11 Bullseye armhf rootfs with qemu-debootstrap
         run: |
           set -e
           mkdir rootfs
+          
+          # Копируем qemu-arm-static в rootfs, иначе chroot не сможет исполнять armhf бинарники
+          sudo cp /usr/bin/qemu-arm-static /usr/bin/
+          
+          # Используем qemu-debootstrap, который автоматически обрабатывает foreign архитектуры
+          sudo qemu-debootstrap --arch=armhf bullseye rootfs http://deb.debian.org/debian
 
-          # Обычный (НЕ --foreign) дебаутстрап — на ARM-раннере второй этап
-          # выполняется сразу, без QEMU.
-          sudo debootstrap --arch=armhf bullseye rootfs http://deb.debian.org/debian
-
-          # Настройка внутри chroot
+          # Настройка внутри chroot (qemu-arm-static уже в rootfs)
           sudo cp setup-rootfs.sh rootfs/setup-rootfs.sh
           sudo chroot rootfs /setup-rootfs.sh
           sudo rm -f rootfs/setup-rootfs.sh
 
-          # Место под ваши ядро и модули (из Debian 11 armhf)
+          # Удаляем qemu из готового rootfs — он не должен попасть на SD-карту
+          sudo rm -f rootfs/usr/bin/qemu-arm-static
+
           sudo mkdir -p rootfs/boot rootfs/lib/modules
 
-          # Упаковка
           sudo tar -cJf debian11-armhf-rootfs.tar.xz -C rootfs .
           ls -lh debian11-armhf-rootfs.tar.xz
 
