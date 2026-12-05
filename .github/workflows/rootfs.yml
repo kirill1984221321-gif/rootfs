@@ -5,7 +5,6 @@ on:
 
 jobs:
   build-rootfs:
-    # Стандартный x64-раннер: ARM32-раннеров в GitHub Actions нет.
     runs-on: ubuntu-latest
 
     steps:
@@ -22,17 +21,19 @@ jobs:
             exit 1
           fi
           echo "OK: qemu-arm зарегистрирован"
-          cat /proc/sys/fs/binfmt_misc/qemu-arm
 
       - name: Install mmdebstrap and qemu-user-binfmt
         run: |
           sudo apt-get update
-          # qemu-user-static больше не ставим — в 24.04 его нет.
-          # Вместо него: qemu-user-binfmt (регистрирует статический эмулятор с флагом F)
-          # и binfmt-support (для совместимости).
           sudo apt-get install -y mmdebstrap qemu-user-binfmt binfmt-support xz-utils
-          # На всякий случай перезапускаем systemd-binfmt после установки пакетов
           sudo systemctl restart systemd-binfmt 2>/dev/null || true
+
+      - name: Download Debian Bullseye keyring
+        run: |
+          # Скачиваем пакет с ключами для Bullseye и распаковываем его
+          wget -q http://deb.debian.org/debian/pool/main/d/debian-archive-keyring/debian-archive-keyring_2021.1.1+deb11u1_all.deb
+          dpkg-deb -x debian-archive-keyring_2021.1.1+deb11u1_all.deb keyring-extract
+          ls -la keyring-extract/usr/share/keyrings/
 
       - name: Write in-chroot setup script
         run: |
@@ -89,24 +90,20 @@ jobs:
           set -e
           mkdir rootfs
 
-          # mmdebstrap сам использует зарегистрированный binfmt qemu-arm.
-          # Флаг --architectures=armhf указывает целевую архитектуру.
+          # Передаём скачанный keyring в mmdebstrap через --keyring
           sudo mmdebstrap \
             --architectures=armhf \
             --variant=minbase \
             --components=main \
+            --keyring /home/runner/work/rootfs/rootfs/keyring-extract/usr/share/keyrings/debian-archive-bullseye-stable.gpg \
             --include=systemd-sysv,udev,kmod,net-tools,iproute2,ifupdown,nano,sudo,ca-certificates \
             bullseye \
             rootfs \
             http://deb.debian.org/debian
 
-          # Настройка внутри chroot (binfmt уже активен, QEMU копировать не нужно)
           sudo cp setup-rootfs.sh rootfs/setup-rootfs.sh
           sudo chroot rootfs /setup-rootfs.sh
           sudo rm -f rootfs/setup-rootfs.sh
-
-          # Убеждаемся, что QEMU не попал в итоговый rootfs (mmdebstrap его не копирует,
-          # но на всякий случай проверяем)
           sudo rm -f rootfs/usr/bin/qemu-arm-static
 
           sudo mkdir -p rootfs/boot rootfs/lib/modules
